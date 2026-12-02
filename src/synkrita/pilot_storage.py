@@ -31,6 +31,15 @@ PUBLIC_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}')
 UNAVAILABLE = {'status': 'unavailable'}
 EVIDENCE_ERRORS = (ValueError, TypeError, KeyError, SchemaError, ValidationError, RecursionError)
 REVIEW_MODE = 'independent_scientific_review'
+DISCOVERY_CANDIDATES = 32
+DISCOVERY_BYTES = 32768
+
+
+def check_discovery_arguments(query='', limit=5):
+    if (not isinstance(query, str) or len(query.encode('utf-8')) > 128
+            or query and not query.isprintable()
+            or type(limit) is not int or not 1 <= limit <= 10):
+        raise ValueError('Invalid bounded discovery arguments')
 
 
 SCHEMA = """
@@ -552,6 +561,53 @@ class HostedStore(Store):
         return {'status': 'available', 'decision_id': decision, 'statement': candidate['statement'],
                 'use': binding['use'], 'context': binding['context'], 'evidence': checked['evidence'],
                 'scientific_truth_established': False}
+
+    def discover_qualified(self, query='', limit=5):
+        """Search only currently eligible decisions and approved public projections.
+
+        Called inside the authenticated read transaction. No raw record search,
+        private investigations, totals, hidden-row cursors or upstream calls.
+        """
+        check_discovery_arguments(query, limit)
+        needle = query.strip().casefold()
+        result = {'status': 'available', 'items': [], 'coverage': 'bounded_non_exhaustive',
+                  'scientific_truth_established': False}
+        candidates = self.db.execute(
+            'SELECT decision FROM hosted_decisions ORDER BY rowid DESC LIMIT ?',
+            (DISCOVERY_CANDIDATES,),
+        ).fetchall()
+        for (identifier,) in candidates:
+            try:
+                decision = self.qualified(identifier)
+                if decision['status'] != 'available':
+                    continue
+                sources = []
+                for role, reference in decision['evidence'].items():
+                    evidence = self.public(reference['record'])['evidence']
+                    sources.append({'role': role, 'receipt': reference['record'],
+                        'citation_id': evidence['id'], 'source_identity': evidence['source_identity'],
+                        'method': evidence['method'], 'observed_at': evidence['observed_at'],
+                        'selected': evidence['selected'], 'freshness': evidence['freshness'],
+                        'qualification': 'published_source_report'})
+                # Match only data already authorized for the existing read tools.
+                searchable = [decision['statement'], decision['use'], *decision['context'].keys(),
+                              *decision['context'].values()]
+                for source in sources:
+                    searchable.extend([source['source_identity'], source['method'],
+                                       *source['selected'].keys(), *source['selected'].values()])
+                if needle and not any(needle in str(value).casefold() for value in searchable):
+                    continue
+                item = {key: decision[key] for key in ('decision_id', 'statement', 'use', 'context')}
+                item.update(qualification='eligible_for_stored_reviewed_use', sources=sources)
+                if len(canonical({**result, 'items': [*result['items'], item]}).encode()) > DISCOVERY_BYTES:
+                    continue
+                result['items'].append(item)
+                if len(result['items']) == limit:
+                    break
+            except EVIDENCE_ERRORS:
+                # An ineligible/corrupt candidate contributes no metadata or count.
+                continue
+        return result
 
     def backup(self, target):
         copy_snapshot(self.db, target)
