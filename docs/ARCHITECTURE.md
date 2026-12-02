@@ -14,7 +14,7 @@ flowchart LR
   S -->|Operator-reviewed evidence input| O
 ```
 
-The issuer authenticates users. The hosted worker verifies RS256 access tokens against pinned issuer, audience, JWKS and client policy. It checks current account authorization and private ownership in SQLite. The three hosted tools accept exact receipt, decision or investigation IDs. Publication requires an operator-approved evidence projection. Decision activation requires a scoped reviewer signature, and reads recheck current policy, dependencies and applicability. Source response content supplies no permission to invoke tools or publish evidence.
+The issuer authenticates users. The hosted worker verifies RS256 access tokens against pinned issuer, audience, JWKS and client policy. It checks current account authorization and private ownership in SQLite. Three retrieval tools accept exact receipt, decision or investigation IDs. A fourth tool provides bounded discovery of eligible shared decisions and their approved public scalar projections without internal IDs; it never searches private investigations or raw records. Publication requires an operator-approved evidence projection. Decision activation requires a scoped reviewer signature, and discovery/reads recheck current policy, dependencies and applicability. Source response content supplies no permission to invoke tools or publish evidence.
 
 The operator collector has a separate outbound boundary. Its configured source views, operations and evidence limits are distinct from the hosted worker's token and read authorization. The trusted-local stdio interface also runs separately. Use a single hosted worker with a private local database and treat audit and usage data as restricted.
 

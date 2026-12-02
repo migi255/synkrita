@@ -19,7 +19,7 @@ from starlette.responses import JSONResponse, Response
 
 from synkrita.large_observations import bounded_json
 from synkrita.pilot_auth import MAX_TOKEN, AccessVerifier, KeysUnavailable, OAuthConfig, Principal
-from synkrita.pilot_storage import EVIDENCE_ERRORS, ROW_ID, UNAVAILABLE, HostedStore
+from synkrita.pilot_storage import EVIDENCE_ERRORS, ROW_ID, UNAVAILABLE, HostedStore, check_discovery_arguments
 from synkrita.pilot_usage import METHODS, TOOLS, sdk_outcome, utc_ms
 
 
@@ -30,6 +30,7 @@ logger.setLevel(logging.WARNING)
 METADATA_PATH = '/.well-known/oauth-protected-resource/mcp'
 BODY_LIMIT = 16384
 RECORD_ID = Annotated[str, Field(pattern=r'^[0-9a-f]{32}$')]
+DISCOVERY_TOOL = 'discover_qualified_decisions'
 @dataclass(frozen=True)
 class Limits:
     window_seconds: int = 60
@@ -303,7 +304,18 @@ class RemoteBoundary:
                 if argument:
                     usage.operation = name
                 arguments = params.get('arguments')
-                if (not argument or not isinstance(arguments, dict) or set(arguments) != {argument}
+                if name == DISCOVERY_TOOL:
+                    if 'arguments' not in params:
+                        arguments = {}
+                    # Keep the existing usage schema compatible: discovery is
+                    # accounted as tools/call, without storing the search text.
+                    if not isinstance(arguments, dict) or set(arguments) - {'query', 'limit'}:
+                        return deny(400, 'invalid_tool_call', context=context)
+                    try:
+                        check_discovery_arguments(**arguments)
+                    except (ValueError, TypeError):
+                        return deny(400, 'invalid_tool_call', context=context)
+                elif (not argument or not isinstance(arguments, dict) or set(arguments) != {argument}
                         or not isinstance(arguments[argument], str) or not ROW_ID.fullmatch(arguments[argument])):
                     return deny(400, 'invalid_tool_call', context=context)
             else:
@@ -337,6 +349,7 @@ def create_remote_app(store: HostedStore, config: OAuthConfig, verifier: AccessV
         'public_read': 'Use another supplied receipt only if it supports the same question. Otherwise report the evidence gap.',
         'decision_read': 'Report that the requested use lacks a verified decision. A receipt alone cannot authorize that use.',
         'investigation_read': 'Ask the signed-in researcher for their investigation ID before trying another read.',
+        'decision_discovery': 'Report that approved knowledge is unavailable. Do not infer absence from discovery.',
     }
 
     def read(action, target, operation):
@@ -367,10 +380,26 @@ def create_remote_app(store: HostedStore, config: OAuthConfig, verifier: AccessV
             return {'status': 'temporarily_unavailable', 'next_step': 'Wait before retrying once.'}
 
     @mcp.tool(annotations=read_only)
+    async def discover_qualified_decisions(
+        query: Annotated[str, Field(max_length=128)] = '',
+        limit: Annotated[int, Field(ge=1, le=10)] = 5,
+    ) -> dict[str, Any]:
+        """Find shared eligible decisions without internal IDs; empty query browses.
+
+        Literal, case-insensitive substring over the approved statement, use,
+        context and published scalar identifiers. No semantic or live upstream
+        search. Bounded/non-exhaustive: no match does not establish absence.
+        Results apply only to their stored reviewed use/context, not a new task.
+        Pass decision_id to read_qualified_decision; pass source receipt IDs to
+        read_public_observation for projected values, hashes and citations.
+        """
+        return read('decision_discovery', None, lambda _: store.discover_qualified(query, limit))
+
+    @mcp.tool(annotations=read_only)
     async def read_public_observation(receipt: RECORD_ID) -> dict[str, Any]:
         """Read the projected values and citation for a published observation.
 
-        Supply its exact 32-character lowercase hexadecimal receipt ID from onboarding or a citation.
+        Supply its exact 32-character lowercase hexadecimal receipt ID from discovery or a citation.
         A source accession or a research question cannot be used as the receipt ID."""
         return read('public_read', receipt, lambda _: store.public(receipt))
 
@@ -378,7 +407,7 @@ def create_remote_app(store: HostedStore, config: OAuthConfig, verifier: AccessV
     async def read_qualified_decision(decision_id: RECORD_ID) -> dict[str, Any]:
         """Check an active integration decision, its approved use, context and supporting evidence.
 
-        Supply the exact 32-character lowercase hexadecimal decision ID from onboarding.
+        Supply the exact 32-character lowercase hexadecimal decision ID from discovery or onboarding.
         Candidate IDs and receipt IDs cannot establish an approved decision."""
         return read('decision_read', decision_id, lambda _: store.qualified(decision_id))
 

@@ -18,6 +18,6 @@ Use the CLI on a workstation that can reach the approved Synkrita HTTPS endpoint
    codex mcp list
    ```
 
-4. In a new Codex session run `/mcp` and check the three tools. Ask Codex to call `read_public_observation` using the supplied synthetic receipt ID and show its citation. Check own, foreign and missing investigation IDs and the qualified decision. The operator records refresh, logout with `codex mcp logout synkrita`, reconnect and suspension for this CLI separately.
+4. In a new Codex session run `/mcp` and check the four tools. Ask Codex to call `discover_qualified_decisions` with an approved identifier or empty query, then use the returned decision/receipt IDs with the existing read tools and show citations. Check own, foreign and missing investigation IDs using coordinator-supplied IDs. The operator records refresh, logout with `codex mcp logout synkrita`, reconnect and suspension for this CLI separately.
 
 If the browser callback fails, check the actual redirect and the listener port on the workstation. A redirect mismatch or invalid issuer needs provider and client registration review. A 401 after sign-in needs provider claim checks and operator enrollment or suspension review. For 403 verify `research:access`. Never share the authorization URL, callback query, access token or refresh token. The client command syntax is locally checked. Real provider sign-in, tool behavior and refresh remain staging tests.

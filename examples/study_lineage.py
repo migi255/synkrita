@@ -20,7 +20,7 @@ from synkrita.claims import resolve_evidence
 from synkrita.models import canonical, digest
 from synkrita.pilot_auth import AccessVerifier, OAuthConfig
 from synkrita.pilot_storage import HostedStore
-from synkrita.remote import RemoteSource, investigate_remote
+from synkrita.remote import load_sources, investigate_remote
 from synkrita.remote_server import ACCESS, create_remote_app
 from synkrita.store import Store
 
@@ -58,7 +58,7 @@ async def collect(database):
                 'catalogue_note': 'Synthetic catalogue note outside the public projection'}
 
     app = fixture.streamable_http_app()
-    source = RemoteSource(SOURCE, allowed_operations=('lookup_lineage',))
+    source = load_sources(Path(__file__).with_name('study-lineage-sources.toml'))['study_fixture']
     witness = {'record_id': SPECIMEN}
     bodies = {}
     with closing(Store(database)) as store:
@@ -160,7 +160,7 @@ async def hosted_reads(store, policy, references, deadline):
         max_evidence_age=3600, semantics={role: 'fixture-aliquot-link-v1' for role in references},
     )
     alice = store.enroll(CONFIG.issuer, 'fixture-alice')
-    store.enroll(CONFIG.issuer, 'fixture-bob')
+    bob = store.enroll(CONFIG.issuer, 'fixture-bob')
     question = 'Which aliquot did the fixture assay report?'
     investigation = store.create_private(alice, question, 'Synthetic study lineage exercise')
 
@@ -188,21 +188,28 @@ async def hosted_reads(store, policy, references, deadline):
             async with client_for('fixture-alice') as first:
                 await open_session(first)
                 tools = {entry['name'] for entry in (await rpc(first, 'tools/list'))['tools']}
-                assert tools == {'read_public_observation', 'read_qualified_decision', 'read_investigation'}
+                assert tools == {'discover_qualified_decisions', 'read_public_observation',
+                                 'read_qualified_decision', 'read_investigation'}
+                before = await read(first, 'discover_qualified_decisions', query=ASSAY)
+                assert before['items'] == []  # Pending candidates are not discoverable.
                 withheld = await read(first, 'read_qualified_decision', decision_id=candidate)
                 assert withheld['status'] == 'unavailable'
                 decision = approve(store, candidate, checksum, scope, references)
-                initial = await read(first, 'read_qualified_decision', decision_id=decision)
+                found = await read(first, 'discover_qualified_decisions', query=ASSAY, limit=5)
+                assert len(found['items']) == 1 and found['items'][0]['decision_id'] == decision
+                initial = await read(first, 'read_qualified_decision', decision_id=found['items'][0]['decision_id'])
                 assert initial['status'] == 'available' and initial['use'] == USE
                 assert initial['context'] == scope and initial['evidence'] == references
                 assert initial['scientific_truth_established'] is False
                 own = await read(first, 'read_investigation', investigation_id=investigation)
                 assert own['status'] == 'available' and own['question'] == question
-                print('First session: candidate withheld, decision available, private investigation available')
+                print('First session: candidate withheld; discovered ASSAY_001 decision without internal ID; private investigation available')
 
             async with client_for('fixture-bob') as second:
                 await open_session(second)
-                reused = await read(second, 'read_qualified_decision', decision_id=decision)
+                shared = await read(second, 'discover_qualified_decisions')
+                assert len(shared['items']) == 1
+                reused = await read(second, 'read_qualified_decision', decision_id=shared['items'][0]['decision_id'])
                 assert reused == initial
                 for role, reference in reused['evidence'].items():
                     receipt = await read(second, 'read_public_observation', receipt=reference['record'])
@@ -213,11 +220,17 @@ async def hosted_reads(store, policy, references, deadline):
                 assert foreign == missing and foreign['status'] == 'unavailable'
                 print('Second session: same scoped decision and both citations, private investigation withheld')
                 store.withdraw_source_policy(policy)
+                assert (await read(second, 'discover_qualified_decisions', query=ASSAY))['items'] == []
                 withdrawn = await read(second, 'read_qualified_decision', decision_id=decision)
                 receipt = await read(second, 'read_public_observation', receipt=references['assay_record']['record'])
                 assert withdrawn['status'] == receipt['status'] == 'unavailable'
                 assert store.get(references['assay_record']['record'])['output']['record_id'] == ASSAY
                 print('After policy withdrawal: observation and dependent decision withheld')
+                store.disable_account(bob)
+                denied = await second.post('/mcp', json={'jsonrpc': '2.0', 'id': 1,
+                    'method': 'tools/call', 'params': {'name': 'discover_qualified_decisions', 'arguments': {}}})
+                assert denied.status_code == 401
+                print('After account suspension: authenticated discovery rejected (401)')
 
 
 async def main():
